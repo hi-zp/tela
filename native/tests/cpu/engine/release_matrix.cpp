@@ -10,7 +10,7 @@
 #include "models/h3/stages.h"
 #include "models/ideogram4/config.h"
 #include "models/ideogram4/dit.h"
-#include "models/ideogram4/vae.h"
+#include "models/flux2_vae/flux2_vae.h"
 #include "models/qwen3vl/qwen3vl.h"
 #include "models/relayvsr/config.h"
 #include "models/seedvr2/config.h"

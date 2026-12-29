@@ -17,7 +17,6 @@ namespace tela::flux2_vae {
 struct Config {
   int ch = 128;
   std::array<int, 4> ch_mult = {1, 2, 4, 4};
-  int num_res_blocks = 2;
   int z_channels = 32;
   int norm_groups = 32;
   float eps = 1e-6f;
@@ -26,6 +25,14 @@ struct Config {
   static Config probe(const Safetensors& st);
   bool operator==(const Config&) const = default;
 };
+
+struct BnStats {
+  std::array<float, 128> mean{};
+  std::array<float, 128> std{};
+  bool valid = false;
+};
+
+BnStats load_bn_stats(const Safetensors& st, float eps = 1e-4f);
 
 struct NormW {
   const float* weight = nullptr;

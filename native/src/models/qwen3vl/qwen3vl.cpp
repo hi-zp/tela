@@ -93,6 +93,7 @@ struct Encoder {
     file.emplace(checkpoint);
     embed = detail::read_embed_meta(*file);
     cfg = Config::load(*file);
+    if (opts.rope_theta_override > 0.f) cfg.rope_theta = opts.rope_theta_override;
     saliency_layers = resolve_saliency_layers(cfg.layers, opts.saliency_layers);
     if (!opts.plato_key.empty()) {
       plato_key = PlatoKey::load(opts.plato_key, cfg.hidden, opts.target_hidden);

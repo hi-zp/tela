@@ -8,7 +8,7 @@
 #include "models/common/quantize.h"
 #include "models/ideogram4/config.h"
 #include "models/ideogram4/kernels/ops.h"
-#include "models/ideogram4/vae.h"
+#include "models/flux2_vae/flux2_vae.h"
 
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>

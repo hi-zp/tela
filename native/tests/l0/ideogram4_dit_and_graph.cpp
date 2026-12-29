@@ -13,7 +13,7 @@
 #include "models/ideogram4/dit.h"
 #include "models/ideogram4/options.h"
 #include "models/ideogram4/pipeline.h"
-#include "models/ideogram4/vae.h"
+#include "models/flux2_vae/flux2_vae.h"
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>

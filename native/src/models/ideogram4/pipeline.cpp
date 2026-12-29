@@ -19,7 +19,7 @@
 #include "models/ideogram4/kernels/ops.h"
 #include "models/ideogram4/options.h"
 #include "models/ideogram4/snapback.h"
-#include "models/ideogram4/vae.h"
+#include "models/flux2_vae/flux2_vae.h"
 #include "models/qwen3vl/qwen3vl.h"
 
 #include <algorithm>

@@ -118,6 +118,7 @@ struct OpenOptions {
   std::array<int, 2> saliency_layers = {24, 40};
   std::filesystem::path spill_dir;
   std::filesystem::path plato_key;
+  float rope_theta_override = 0.f;
   int target_hidden = 0;
   std::size_t peer_host_need_bytes = 0;
   bool allow_vram_cache = false;
