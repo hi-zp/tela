@@ -6,6 +6,7 @@
 #include "core/parse.h"
 #include "core/safetensors.h"
 #include "models/qwen3vl/qwen3vl.h"
+#include "models/qwen3vl/tokens.h"
 #include "models/qwen_image21/config.h"
 #include "models/qwen_image21/dit.h"
 #include "models/qwen_image21/kernels/ops.h"
@@ -152,25 +153,84 @@ class QwenImage21Pipeline final : public engine::Pipeline {
     if (!text_enc_) {
       text_encoder::OpenOptions te_opts{};
       te_opts.precision = te_precision_;
-      te_opts.load_vision = false;
+      te_opts.load_vision = true;
       te_opts.vram_budget_bytes = vram_budget_bytes_;
       te_opts.spill_dir = spill_dir_;
       text_enc_ = text_encoder::open(te_path_, tok_path_, te_opts);
     }
 
     const int num_refs = (in.sheets && in.sheet_count > 0) ? std::min(in.sheet_count, k_max_refs) : 0;
-    const std::string formatted = format_prompt(in.prompt ? in.prompt : "", 0);
-    const std::vector<std::int32_t> token_ids = text_encoder::tokenizer(*text_enc_).encode(formatted);
-    TELA_CHECK(!token_ids.empty(), "qwen_image21: empty prompt tokens");
+    const auto& te_cfg = text_encoder::config(*text_enc_);
+    const auto& tok = text_encoder::tokenizer(*text_enc_);
+    const std::string_view prompt_sv = in.prompt ? std::string_view(in.prompt) : std::string_view{};
 
-    const int last_layer = text_encoder::config(*text_enc_).layers - 1;
-    const std::array<int, 1> tap = {last_layer};
-    text_encoder::TapBatch tap_batch{};
-    tap_batch.ids = token_ids;
-    tap_batch.tap_layers = tap;
-    tap_batch.apply_final_norm_on_last = false;
-    const std::vector<__nv_bfloat16> full_hidden = text_encoder::encode_taps(*text_enc_, tap_batch, stream);
-    text_encoder::release_scratch(*text_enc_);
+    std::vector<std::uint8_t> keep_mask;
+    std::vector<std::pair<int, int>> vision_spans;
+    std::vector<std::vector<std::uint8_t>> vis_resized;
+    std::vector<text_encoder::Picture> vis_pics;
+    std::vector<std::pair<int, int>> ref_grids;
+    std::vector<std::vector<__nv_bfloat16>> ref_tokens;
+    std::vector<int> image_slots;
+    std::vector<__nv_bfloat16> full_hidden;
+    std::vector<std::int32_t> token_ids;
+
+    if (num_refs > 0 && te_cfg.has_vision()) {
+      text_encoder::Tokens toks{};
+      std::vector<std::pair<int, int>> spans;
+      text_encoder::append_text(
+          toks, tok, "<|im_start|>system\nComprehend and analyze the provided prompt.<|im_end|>\n<|im_start|>user\n");
+      int valid_idx = 0;
+      const int vis_factor = te_cfg.patch_size * te_cfg.spatial_merge;
+      constexpr double k_vis_max_px = 384.0 * 384.0;
+      for (int i = 0; i < num_refs; ++i) {
+        const tela_picture& p = in.sheets[i];
+        if (!p.rgb || p.width <= 0 || p.height <= 0) continue;
+        if (valid_idx > 0) text_encoder::append_text(toks, tok, " ");
+        text_encoder::append_text(toks, tok, "<image" + std::to_string(valid_idx + 1) + ">");
+        double vw = static_cast<double>(p.width);
+        double vh = static_cast<double>(p.height);
+        if (vw * vh > k_vis_max_px) {
+          const double s = std::sqrt(k_vis_max_px / (vw * vh));
+          vw *= s;
+          vh *= s;
+        }
+        const int vis_w = std::max(vis_factor, static_cast<int>(std::lround(vw / vis_factor)) * vis_factor);
+        const int vis_h = std::max(vis_factor, static_cast<int>(std::lround(vh / vis_factor)) * vis_factor);
+        vis_resized.push_back(resize_rgb_bilinear(p.rgb, p.width, p.height, vis_w, vis_h));
+        vis_pics.push_back(text_encoder::Picture{vis_resized.back().data(), vis_h, vis_w, {}, valid_idx + 1});
+        text_encoder::append_vision(toks, tok, vis_h, vis_w, te_cfg.patch_size, te_cfg.spatial_merge, spans);
+        ++valid_idx;
+      }
+      text_encoder::append_text(toks, tok, prompt_sv);
+      text_encoder::append_text(toks, tok, "<|im_end|>\n<|im_start|>assistant\n");
+      text_encoder::fill_positions(toks, spans, 0, 0.0f, te_cfg.spatial_merge);
+
+      vision_spans.reserve(spans.size());
+      for (const auto& [st_idx, cnt] : spans) vision_spans.emplace_back(st_idx, st_idx + cnt);
+
+      text_encoder::TokenBatch tb{};
+      tb.ids = toks.ids;
+      tb.positions = toks.positions;
+      tb.pictures = vis_pics;
+      tb.grids = toks.grids;
+      tb.vision_spans = vision_spans;
+      tb.apply_final_norm = false;
+      full_hidden = text_encoder::encode(*text_enc_, tb, stream);
+      text_encoder::release_scratch(*text_enc_);
+      token_ids = std::move(toks.ids);
+    } else {
+      const std::string formatted = format_prompt(prompt_sv, 0);
+      token_ids = tok.encode(formatted);
+      TELA_CHECK(!token_ids.empty(), "qwen_image21: empty prompt tokens");
+      const int last_layer = te_cfg.layers - 1;
+      const std::array<int, 1> tap = {last_layer};
+      text_encoder::TapBatch tap_batch{};
+      tap_batch.ids = token_ids;
+      tap_batch.tap_layers = tap;
+      tap_batch.apply_final_norm_on_last = false;
+      full_hidden = text_encoder::encode_taps(*text_enc_, tap_batch, stream);
+      text_encoder::release_scratch(*text_enc_);
+    }
 
     int drop_prefix = 0;
     int im_starts = 0;
@@ -183,15 +243,29 @@ class QwenImage21Pipeline final : public engine::Pipeline {
         }
       }
     }
-    const int te_hidden = text_encoder::config(*text_enc_).hidden;
-    const int l_text = static_cast<int>(token_ids.size()) - drop_prefix;
-    std::vector<__nv_bfloat16> text_features(static_cast<std::size_t>(l_text) * te_hidden);
-    std::memcpy(text_features.data(), full_hidden.data() + static_cast<std::size_t>(drop_prefix) * te_hidden,
-                text_features.size() * sizeof(__nv_bfloat16));
 
-    std::vector<std::pair<int, int>> ref_grids;
-    std::vector<std::vector<__nv_bfloat16>> ref_tokens;
-    std::vector<int> image_slots;
+    keep_mask.assign(token_ids.size(), 1);
+    for (int i = 0; i < drop_prefix; ++i) keep_mask[static_cast<std::size_t>(i)] = 0;
+    for (const auto& [begin, end] : vision_spans) {
+      for (int i = begin; i < end; ++i) keep_mask[static_cast<std::size_t>(i)] = 0;
+      int slot = 0;
+      for (int i = 0; i < begin; ++i) slot += keep_mask[static_cast<std::size_t>(i)];
+      image_slots.push_back(slot);
+    }
+
+    const int te_hidden = te_cfg.hidden;
+    int l_text = 0;
+    for (std::uint8_t k : keep_mask) l_text += k;
+    TELA_CHECK(l_text > 0, "qwen_image21: empty kept text tokens");
+    std::vector<__nv_bfloat16> text_features(static_cast<std::size_t>(l_text) * te_hidden);
+    int dst_row = 0;
+    for (int i = 0; i < static_cast<int>(token_ids.size()); ++i) {
+      if (!keep_mask[static_cast<std::size_t>(i)]) continue;
+      std::memcpy(text_features.data() + static_cast<std::size_t>(dst_row++) * te_hidden,
+                  full_hidden.data() + static_cast<std::size_t>(i) * te_hidden,
+                  static_cast<std::size_t>(te_hidden) * sizeof(__nv_bfloat16));
+    }
+
     if (num_refs > 0) {
       const Safetensors vae_st(vae_path_);
       vae_.load_encoder(vae_st, stream);
@@ -219,7 +293,7 @@ class QwenImage21Pipeline final : public engine::Pipeline {
         }
         ref_grids.emplace_back(rgh, rgw);
         ref_tokens.push_back(std::move(toks));
-        image_slots.push_back(l_text);
+        if (vision_spans.empty()) image_slots.push_back(l_text);
       }
       vae_.release_encoder();
     }
