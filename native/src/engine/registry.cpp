@@ -9,6 +9,7 @@
 #include "models/h3/refmod.h"
 #include "models/ideogram4/pipeline.h"
 #include "models/qwen3vl/qwen3vl.h"
+#include "models/qwen_image21/pipeline.h"
 #include "models/relayvsr/pipeline.h"
 #include "models/seedvr2/pipeline.h"
 
@@ -83,6 +84,7 @@ std::span<const Family> builtin_families() {
       models::relayvsr::family(),
       models::ideogram4::family(),
       models::flux2::family(),
+      models::qwen_image21::family(),
   };
   return k_families;
 }
