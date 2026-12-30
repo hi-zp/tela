@@ -469,21 +469,56 @@ target_include_directories(tela_relayvsr SYSTEM PRIVATE third_party)
 target_compile_definitions(tela_relayvsr PRIVATE TELA_STATIC)
 tela_apply_warnings(tela_relayvsr)
 
+add_library(tela_flux2_vae STATIC
+  src/models/flux2_vae/flux2_vae.cpp
+  src/models/flux2_vae/kernels/ops.cu
+)
+target_link_libraries(tela_flux2_vae PUBLIC tela_common tela_nn)
+target_include_directories(tela_flux2_vae SYSTEM PRIVATE third_party)
+target_compile_definitions(tela_flux2_vae PRIVATE TELA_STATIC)
+tela_apply_warnings(tela_flux2_vae)
+
 add_library(tela_ideogram4 STATIC
   src/models/ideogram4/options.cpp
   src/models/ideogram4/lora_policy.cpp
   src/models/ideogram4/snapback.cpp
-  src/models/ideogram4/vae.cpp
   src/models/ideogram4/dit_weights.cpp
   src/models/ideogram4/dit.cpp
   src/models/ideogram4/pipeline.cpp
   src/models/ideogram4/kernels/ops.cu
   src/models/ideogram4/kernels/attn_d256.cu
 )
-target_link_libraries(tela_ideogram4 PUBLIC tela_qwen3vl tela_engine_util)
+target_link_libraries(tela_ideogram4 PUBLIC tela_flux2_vae tela_qwen3vl tela_engine_util)
 target_include_directories(tela_ideogram4 SYSTEM PRIVATE third_party)
 target_compile_definitions(tela_ideogram4 PRIVATE TELA_STATIC TELA_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets")
 tela_apply_warnings(tela_ideogram4)
+
+add_library(tela_flux2 STATIC
+  src/models/flux2/options.cpp
+  src/models/flux2/lora_policy.cpp
+  src/models/flux2/dit_weights.cpp
+  src/models/flux2/dit.cpp
+  src/models/flux2/pipeline.cpp
+  src/models/flux2/kernels/ops.cu
+)
+target_link_libraries(tela_flux2 PUBLIC tela_flux2_vae tela_qwen3vl tela_engine_util)
+target_include_directories(tela_flux2 SYSTEM PRIVATE third_party)
+target_compile_definitions(tela_flux2 PRIVATE TELA_STATIC TELA_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets")
+tela_apply_warnings(tela_flux2)
+
+add_library(tela_qwen_image21 STATIC
+  src/models/qwen_image21/options.cpp
+  src/models/qwen_image21/lora_policy.cpp
+  src/models/qwen_image21/vae.cpp
+  src/models/qwen_image21/dit_weights.cpp
+  src/models/qwen_image21/dit.cpp
+  src/models/qwen_image21/pipeline.cpp
+  src/models/qwen_image21/kernels/ops.cu
+)
+target_link_libraries(tela_qwen_image21 PUBLIC tela_flux2_vae tela_qwen3vl tela_engine_util)
+target_include_directories(tela_qwen_image21 SYSTEM PRIVATE third_party)
+target_compile_definitions(tela_qwen_image21 PRIVATE TELA_STATIC TELA_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets")
+tela_apply_warnings(tela_qwen_image21)
 
 set(TELA_CODEC_GAZER_ROOT "" CACHE PATH "Prefix of patched FFmpeg 5.1 (codec_gazer) libs")
 set(_tela_cg_libs "")
@@ -576,7 +611,7 @@ target_compile_definitions(tela_engine_core PUBLIC TELA_STATIC)
 tela_apply_warnings(tela_engine_core)
 
 add_library(tela_engine_deps INTERFACE)
-target_link_libraries(tela_engine_deps INTERFACE tela_h3_pipeline tela_seedvr2 tela_relayvsr tela_ideogram4 tela_engine_util)
+target_link_libraries(tela_engine_deps INTERFACE tela_h3_pipeline tela_seedvr2 tela_relayvsr tela_ideogram4 tela_flux2 tela_qwen_image21 tela_engine_util)
 
 add_library(tela_engine STATIC $<TARGET_OBJECTS:tela_engine_core_obj> src/engine/registry.cpp src/engine/c_api.cpp)
 target_link_libraries(tela_engine PUBLIC tela_engine_deps)
@@ -918,6 +953,8 @@ if(TELA_TESTS)
   tela_add_test(cpu health_residency tests/cpu/serve/health_residency.cpp tela_cli_support)
   tela_add_test(cpu latent_upscaler_cpu tests/cpu/models/latent_upscaler_cpu.cpp tela_cli_support)
   tela_add_test(cpu ideogram4_cpu tests/cpu/models/ideogram4_cpu.cpp tela_ideogram4)
+  tela_add_test(cpu flux2_cpu tests/cpu/models/flux2_cpu.cpp tela_flux2)
+  tela_add_test(cpu qwen_image21_cpu tests/cpu/models/qwen_image21_cpu.cpp tela_qwen_image21)
   tela_add_test(cpu stack_headroom tests/cpu/cli/stack_headroom.cpp tela_cli_support)
   tela_add_test(cpu fuzz_corpus_replay tests/fuzz/fuzz_corpus_replay.cpp tela_cli_support tela_h3_audio_vae)
   target_compile_definitions(test_fuzz_corpus_replay PRIVATE TELA_FUZZ_CORPUS_DIR="${PROJECT_SOURCE_DIR}/tests/fuzz/corpus")
@@ -1070,6 +1107,7 @@ if(TELA_TESTS)
   tela_add_test(l0 ideogram4_attn_d256 tests/l0/ideogram4_attn_d256.cpp tela_ideogram4)
   tela_add_test(l0 ideogram4_ops_and_vae tests/l0/ideogram4_ops_and_vae.cpp tela_ideogram4)
   tela_add_test(l0 ideogram4_dit_and_graph tests/l0/ideogram4_dit_and_graph.cpp tela_ideogram4)
+  tela_add_test(l0 flux2_dit_gpu tests/l0/flux2_dit_gpu.cpp tela_flux2)
   tela_add_test(l0 core_heap tests/l0/core_heap.cu tela_core tela_gpu)
   tela_add_test(l0 core_heap_alloc tests/l0/core_heap_alloc.cpp tela_core)
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")

@@ -1,4 +1,4 @@
-#include "models/ideogram4/vae.h"
+#include "models/flux2_vae/flux2_vae.h"
 
 #include "core/bump.h"
 #include "core/check.h"
@@ -10,7 +10,7 @@
 #include "models/common/tile.h"
 #include "core/capacity.h"
 #include "gpu/memory_plan.h"
-#include "models/ideogram4/kernels/ops.h"
+#include "models/flux2_vae/kernels/ops.h"
 #include "nn/ctx.h"
 
 #include <algorithm>
@@ -23,7 +23,7 @@
 namespace tela::flux2_vae {
 namespace {
 
-namespace ideogram_ops = tela::models::ideogram4::kernels;
+namespace vae_ops = tela::flux2_vae::kernels;
 
 constexpr std::size_t k_weights_estimate_bytes = std::size_t(256) << 20;
 constexpr std::size_t k_scratch_overhead_bytes = std::size_t(256) << 20;
@@ -225,7 +225,7 @@ struct Packer {
       for (const auto& [jidx, soff] : batch_jobs) {
         const ConvPackJob& cj = conv_jobs[jidx];
         const int dt = (cj.tv->dtype == Dtype::f32) ? 0 : ((cj.tv->dtype == Dtype::f16) ? 1 : 2);
-        ideogram_ops::pack_conv_oihw_to_ohwi_bf16(stage.at(soff), dt, cj.dst_dev, cj.c_out, cj.c_in, cj.k, stream);
+        vae_ops::pack_conv_oihw_to_ohwi_bf16(stage.at(soff), dt, cj.dst_dev, cj.c_out, cj.c_in, cj.k, stream);
       }
     }
     gpu::sync_setup(stream);
@@ -382,6 +382,24 @@ Config Config::probe(const Safetensors& st) {
   return cfg;
 }
 
+BnStats load_bn_stats(const Safetensors& st, float eps) {
+  BnStats out{};
+  if (!st.has("bn.running_mean") || !st.has("bn.running_var")) return out;
+  const TensorView& m_tv = st.at("bn.running_mean");
+  const TensorView& v_tv = st.at("bn.running_var");
+  if (m_tv.shape.size() != 1 || v_tv.shape.size() != 1 || m_tv.shape[0] != 128 || v_tv.shape[0] != 128) {
+    throw std::runtime_error(st.path().string() + ": invalid Flux.2 VAE bn.running_mean/running_var shape");
+  }
+  std::array<float, 128> var{};
+  read_into(st, "bn.running_mean", out.mean.data(), out.mean.size());
+  read_into(st, "bn.running_var", var.data(), var.size());
+  for (std::size_t i = 0; i < 128; ++i) {
+    out.std[i] = std::sqrt(std::max(var[i], 0.0f) + eps);
+  }
+  out.valid = true;
+  return out;
+}
+
 AutoEncoder::~AutoEncoder() noexcept { release_vram(); }
 
 void AutoEncoder::release_encoder() noexcept {
@@ -471,7 +489,7 @@ std::vector<float> AutoEncoder::encode_tile(const std::uint8_t* rgb_u8, int heig
         gpu::StreamSyncGuard sg(c.stream);
         CUDA_CHECK(cudaMemcpyAsync(u8_dev.data, rgb_u8, std::size_t(height) * width * 3, cudaMemcpyHostToDevice,
                                    c.stream));
-        ideogram_ops::rgb_u8_to_nhwc_bf16(u8_dev.data, x_bf16.data, height, width, c.stream);
+        vae_ops::rgb_u8_to_nhwc_bf16(u8_dev.data, x_bf16.data, height, width, c.stream);
       }
       run_conv3x3(c, enc_.conv_in, x_bf16.data, height, width, 1, 1, false, cur);
     }
@@ -508,7 +526,7 @@ std::vector<float> AutoEncoder::encode_tile(const std::uint8_t* rgb_u8, int heig
     vae::run_linear_1x1(c, enc_.quant_conv.w, enc_.quant_conv.b_bf16, nxt, ch * cw, enc_.quant_conv.c_out,
                         enc_.quant_conv.c_in, cur);
     if (!c.is_measuring()) {
-      ideogram_ops::nhwc_bf16_to_nchw_f32_slice(cur, z_out_dev, ch, cw, 2 * cfg_.z_channels, cfg_.z_channels,
+      vae_ops::nhwc_bf16_to_nchw_f32_slice(cur, z_out_dev, ch, cw, 2 * cfg_.z_channels, cfg_.z_channels,
                                                 c.stream);
     }
   };
@@ -561,7 +579,7 @@ std::vector<std::uint8_t> AutoEncoder::decode_tile(const float* z_chw, bool is_d
                                      cudaMemcpyHostToDevice, c.stream));
           z_src = z_f32.data;
         }
-        ideogram_ops::nchw_f32_to_nhwc_bf16(z_src, z_nhwc.data, cfg_.z_channels, latent_h, latent_w, c.stream);
+        vae_ops::nchw_f32_to_nhwc_bf16(z_src, z_nhwc.data, cfg_.z_channels, latent_h, latent_w, c.stream);
       }
       vae::run_linear_1x1(c, dec_.post_quant_conv.w, dec_.post_quant_conv.b_bf16, z_nhwc.data, latent_h * latent_w,
                           dec_.post_quant_conv.c_out, dec_.post_quant_conv.c_in, z_pq.data);
@@ -598,7 +616,7 @@ std::vector<std::uint8_t> AutoEncoder::decode_tile(const float* z_chw, bool is_d
                         cfg_.norm_groups, cfg_.eps, true);
     run_conv3x3(c, dec_.conv_out, cur, ch, cw, 1, 1, false, nxt);
     if (!c.is_measuring()) {
-      ideogram_ops::nhwc_bf16_to_rgb_u8(nxt, rgb_out_dev, height, width, c.stream);
+      vae_ops::nhwc_bf16_to_rgb_u8(nxt, rgb_out_dev, height, width, c.stream);
     }
   };
 

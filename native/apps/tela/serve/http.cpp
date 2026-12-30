@@ -248,7 +248,8 @@ RenderResult execute_render(ServerState& st, const RenderSpec& job, const Progre
     } catch (const admission::Exhausted& ex) {
       throw BadRequest(std::string("host RAM budget exceeded while loading request refs: ") + ex.what(), "refs");
     }
-    ref_grant.back([&] { media = load_render_refs(eager_refs, job.frames, ref_fps); });
+    ref_grant.back([] {});
+    media = load_render_refs(eager_refs, job.frames, ref_fps);
   } else {
     media = load_render_refs(eager_refs, job.frames, ref_fps);
   }

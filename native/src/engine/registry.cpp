@@ -3,11 +3,13 @@
 #include "core/safetensors.h"
 #include "engine/media.h"
 #include "kernels/linear/nvfp4_format.h"
+#include "models/flux2/pipeline.h"
 #include "models/h3/codecopsd.h"
 #include "models/h3/pipeline.h"
 #include "models/h3/refmod.h"
 #include "models/ideogram4/pipeline.h"
 #include "models/qwen3vl/qwen3vl.h"
+#include "models/qwen_image21/pipeline.h"
 #include "models/relayvsr/pipeline.h"
 #include "models/seedvr2/pipeline.h"
 
@@ -81,6 +83,8 @@ std::span<const Family> builtin_families() {
       models::seedvr2::family(),
       models::relayvsr::family(),
       models::ideogram4::family(),
+      models::flux2::family(),
+      models::qwen_image21::family(),
   };
   return k_families;
 }
