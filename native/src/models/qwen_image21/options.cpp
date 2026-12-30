@@ -102,14 +102,16 @@ std::optional<ArchConfig> probe_arch(const Safetensors& st) {
   if (st.has(b0 + "gate_up.weight")) {
     cfg.fused_mlp = true;
     const TensorView& gu = st.at(b0 + "gate_up.weight");
-    if (gu.shape.size() != 2 || gu.shape[1] != cfg.hidden || (gu.shape[0] % 2) != 0) {
+    const std::int64_t exp_cols = (gu.dtype == Dtype::u8) ? (cfg.hidden / 2) : cfg.hidden;
+    if (gu.shape.size() != 2 || gu.shape[1] != exp_cols || (gu.shape[0] % 2) != 0) {
       bad_ckpt(st, "invalid img_mlp.gate_up.weight shape");
     }
     cfg.mlp_dim = static_cast<int>(gu.shape[0] / 2);
   } else if (st.has(b0 + "gate_layer.weight") && st.has(b0 + "proj.weight")) {
     cfg.fused_mlp = false;
     const TensorView& gl = st.at(b0 + "gate_layer.weight");
-    if (gl.shape.size() != 2 || gl.shape[1] != cfg.hidden || gl.shape[0] <= 0) {
+    const std::int64_t exp_cols = (gl.dtype == Dtype::u8) ? (cfg.hidden / 2) : cfg.hidden;
+    if (gl.shape.size() != 2 || gl.shape[1] != exp_cols || gl.shape[0] <= 0) {
       bad_ckpt(st, "invalid img_mlp.gate_layer.weight shape");
     }
     cfg.mlp_dim = static_cast<int>(gl.shape[0]);

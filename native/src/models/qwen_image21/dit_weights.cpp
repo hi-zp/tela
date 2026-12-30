@@ -9,6 +9,7 @@
 #include "kernels/linear/linear.h"
 #include "kernels/norm/norm.h"
 #include "models/common/quantize.h"
+#include "models/qwen3vl/qwen3vl.h"
 #include "models/qwen_image21/lora_policy.h"
 
 #include <algorithm>
@@ -144,6 +145,9 @@ struct WeightPacker {
 
   linear::Format pick_fmt(const std::string& stem, int cols, bool allow_int8) const {
     const TensorView& tv = quant::require_tensor(*st, stem + ".weight", "qwen_image21");
+    if (allow_int8 && tv.dtype == Dtype::u8 && st->has(stem + ".weight_scale_2") && (cols % 64) == 0) {
+      return linear::Format::nvfp4;
+    }
     const bool raw_i8 = (tv.dtype == Dtype::i8);
     if (allow_int8 && (raw_i8 || target_fmt == linear::Format::int8) && (cols % 256) == 0) {
       return linear::Format::int8;
@@ -173,7 +177,11 @@ struct WeightPacker {
     l.w.cols = cols;
     l.branch = find_branch(lora_key);
     const std::size_t elems = std::size_t(total_rows) * std::size_t(cols);
-    if (fmt == linear::Format::int8) {
+    if (fmt == linear::Format::nvfp4) {
+      const std::size_t wb = linear::nvfp4::weight_bytes(total_rows, cols, false);
+      void* mem = bump.alloc<std::byte>(wb);
+      l.w = linear::nvfp4::place_weight(mem, total_rows, cols, 0, false);
+    } else if (fmt == linear::Format::int8) {
       l.w.codes = reinterpret_cast<std::byte*>(bump.alloc<std::int8_t>(elems));
       l.w.scale = bump.alloc<float>(static_cast<std::size_t>(total_rows));
     } else {
@@ -185,6 +193,42 @@ struct WeightPacker {
     if (!record) return l;
 
     const bool has_fold = stack && lora::has_entries(*stack, lora::Apply::fold, lora_key);
+    if (fmt == linear::Format::nvfp4) {
+      TELA_CHECK(!has_fold, "qwen_image21: use :branch (not :fold) for LoRA on NVFP4 weights");
+      float s2_common = 0.0f;
+      std::vector<float> s2_vals(stems.size(), 1.0f);
+      for (std::size_t i = 0; i < stems.size(); ++i) {
+        float v = 1.0f;
+        read_into(*st, stems[i] + ".weight_scale_2", &v, 1);
+        s2_vals[i] = v;
+        s2_common = std::max(s2_common, v);
+      }
+      const std::size_t code_bytes = std::size_t(total_rows) * static_cast<std::size_t>(cols / 2);
+      const std::size_t scale_u32_count = (std::size_t(total_rows) * static_cast<std::size_t>(cols / 16)) / 4u;
+      std::vector<std::uint8_t> codes_host(code_bytes);
+      std::vector<std::uint32_t> scales_host(scale_u32_count, 0u);
+      int row_off = 0;
+      for (std::size_t i = 0; i < stems.size(); ++i) {
+        const TensorView& wv = quant::require_tensor(*st, stems[i] + ".weight", "qwen_image21");
+        const TensorView& sv = quant::require_tensor(*st, stems[i] + ".weight_scale", "qwen_image21");
+        const std::size_t p_bytes = std::size_t(part_rows[i]) * static_cast<std::size_t>(cols / 2);
+        TELA_CHECK(wv.dtype == Dtype::u8 && wv.bytes == p_bytes, "qwen_image21: invalid NVFP4 weight tensor");
+        TELA_CHECK(sv.dtype == Dtype::f8_e4m3, "qwen_image21: invalid NVFP4 weight_scale tensor");
+        text_encoder::detail::swap_fp4_nibbles(reinterpret_cast<const std::uint8_t*>(wv.data),
+                                               codes_host.data() + std::size_t(row_off) * static_cast<std::size_t>(cols / 2),
+                                               p_bytes);
+        const float ratio = (s2_vals[i] == s2_common || s2_common <= 0.0f) ? 1.0f : (s2_vals[i] / s2_common);
+        text_encoder::detail::repack_swizzled_nvfp4_scales(reinterpret_cast<const std::uint8_t*>(sv.data),
+                                                           scales_host.data(), part_rows[i], cols, row_off, total_rows,
+                                                           ratio);
+        row_off += part_rows[i];
+      }
+      gpu::StreamSyncGuard sg(stream);
+      CUDA_CHECK(cudaMemcpyAsync(l.w.codes, codes_host.data(), code_bytes, cudaMemcpyHostToDevice, stream));
+      CUDA_CHECK(cudaMemcpyAsync(const_cast<std::uint8_t*>(l.w.block_scale), scales_host.data(),
+                                 scale_u32_count * sizeof(std::uint32_t), cudaMemcpyHostToDevice, stream));
+      CUDA_CHECK(cudaMemcpyAsync(l.w.scale, &s2_common, sizeof(float), cudaMemcpyHostToDevice, stream));
+    } else {
     bool all_raw_i8 = (fmt == linear::Format::int8 && !has_fold);
     if (all_raw_i8) {
       for (const std::string& s : stems) {
@@ -235,6 +279,7 @@ struct WeightPacker {
         norm::f32_to_bf16(scratch->w_f32, reinterpret_cast<__nv_bfloat16*>(l.w.codes), elems, stream);
       }
       gpu::sync_setup(stream);
+    }
     }
 
     if (has_bias) {

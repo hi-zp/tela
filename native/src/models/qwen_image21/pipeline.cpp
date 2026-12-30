@@ -71,7 +71,9 @@ class QwenImage21Pipeline final : public engine::Pipeline {
     engine::RenderMeta m;
     m.family = "qwen_image21";
     m.model = ckpt_path_.empty() ? "qwen_image21" : parse::utf8_from_path(ckpt_path_.filename());
-    m.quant = (target_format_ == linear::Format::int8) ? "int8" : "bf16";
+    m.quant = (target_format_ == linear::Format::nvfp4)
+                  ? "nvfp4"
+                  : ((target_format_ == linear::Format::int8) ? "int8" : "bf16");
     return m;
   }
 
