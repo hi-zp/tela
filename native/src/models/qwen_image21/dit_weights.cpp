@@ -180,7 +180,7 @@ struct WeightPacker {
     if (fmt == linear::Format::nvfp4) {
       const std::size_t wb = linear::nvfp4::weight_bytes(total_rows, cols, false);
       void* mem = bump.alloc<std::byte>(wb);
-      l.w = linear::nvfp4::place_weight(mem, total_rows, cols, 0, false);
+      if (record) l.w = linear::nvfp4::place_weight(mem, total_rows, cols, 0, false);
     } else if (fmt == linear::Format::int8) {
       l.w.codes = reinterpret_cast<std::byte*>(bump.alloc<std::int8_t>(elems));
       l.w.scale = bump.alloc<float>(static_cast<std::size_t>(total_rows));
